@@ -161,3 +161,10 @@ class Repository:
         if tag_path.exists():
             return read_file(str(tag_path)).decode().strip()
         return None
+    
+    def get_ref_sha(self, ref: str) -> Optional[str]:
+        """Get the SHA a ref points to."""
+        ref_path = self.git_dir / ref
+        if ref_path.exists():
+            return read_file(str(ref_path)).decode().strip()
+        return None
