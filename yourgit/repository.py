@@ -34,6 +34,7 @@ class Repository:
         self.objects_dir = self.git_dir / "objects"
         self.refs_dir = self.git_dir / "refs"
         self.heads_dir = self.refs_dir / "heads"
+        self.tags_dir = self.refs_dir / "tags"
     
     @property
     def is_repo(self) -> bool:
@@ -146,4 +147,17 @@ class Repository:
         ref = self.get_head_ref()
         if ref and ref.startswith("refs/heads/"):
             return ref[11:]  # Remove "refs/heads/" prefix
+        return None
+    
+    def get_tags(self) -> List[str]:
+        """List all tags."""
+        if not self.tags_dir.exists():
+            return []
+        return [f.name for f in self.tags_dir.iterdir() if f.is_file()]
+    
+    def get_tag_sha(self, tag_name: str) -> Optional[str]:
+        """Get the SHA a tag points to."""
+        tag_path = self.tags_dir / tag_name
+        if tag_path.exists():
+            return read_file(str(tag_path)).decode().strip()
         return None

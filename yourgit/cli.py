@@ -306,14 +306,14 @@ def cmd_branch(args):
     """
     repo = Repository(".")
     if not repo.is_repo:
-        print("fatal: not a YourGit repository")
+        print(f"{red('fatal:')} not a YourGit repository")
         return
     
     if args.name:
         # Create new branch
         current_sha = repo.get_head_sha()
         if not current_sha:
-            print("fatal: not a valid object name")
+            print(f"{red('fatal:')} not a valid object name")
             return
         
         repo.update_ref(f"refs/heads/{args.name}", current_sha)
@@ -341,6 +341,49 @@ def cmd_branch(args):
                 print(f"{green('* ')}{green(branch)}")
             else:
                 print(f"  {branch}")
+
+
+def cmd_tag(args):
+    """Handle 'yourgit tag' command.
+    
+    Create, list, or delete tags.
+    Tags are just pointers to commits, stored in .yourgit/refs/tags/
+    """
+    repo = Repository(".")
+    if not repo.is_repo:
+        print(f"{red('fatal:')} not a YourGit repository")
+        return
+    
+    if args.name:
+        # Create new tag
+        current_sha = repo.get_head_sha()
+        if not current_sha:
+            print(f"{red('fatal:')} not a valid object name")
+            return
+        
+        os.makedirs(str(repo.tags_dir), exist_ok=True)
+        tag_path = repo.tags_dir / args.name
+        write_file(str(tag_path), (current_sha + "\n").encode())
+        print(f"{green('Tag')} '{args.name}' {green('created at')} {cyan(current_sha[:7])}")
+    
+    elif args.delete:
+        # Delete tag
+        tag_path = repo.tags_dir / args.delete
+        if tag_path.exists():
+            tag_path.unlink()
+            print(f"{red('Deleted tag')} {args.delete}")
+        else:
+            print(f"{red('error:')} tag '{args.delete}' not found")
+    
+    else:
+        # List tags
+        tags = repo.get_tags()
+        if not tags:
+            print(f"{dim('No tags found')}")
+        else:
+            for tag in sorted(tags):
+                sha = repo.get_tag_sha(tag)
+                print(f"{cyan(tag)} -> {dim(sha[:7] if sha else '???')}")
 
 
 def main():
@@ -383,6 +426,11 @@ def main():
     branch_parser.add_argument("name", nargs="?", help="Branch name to create")
     branch_parser.add_argument("-d", "--delete", help="Delete a branch")
     
+    # tag
+    tag_parser = subparsers.add_parser("tag", help="List, create, or delete tags")
+    tag_parser.add_argument("name", nargs="?", help="Tag name to create")
+    tag_parser.add_argument("-d", "--delete", help="Delete a tag")
+    
     args = parser.parse_args()
     
     if not args.command:
@@ -398,6 +446,7 @@ def main():
         "diff": cmd_diff,
         "checkout": cmd_checkout,
         "branch": cmd_branch,
+        "tag": cmd_tag,
     }
     
     commands[args.command](args)
