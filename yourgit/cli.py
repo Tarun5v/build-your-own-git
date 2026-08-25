@@ -1,0 +1,404 @@
+"""
+Command line interface for YourGit.
+
+Uses argparse to handle commands like 'yourgit init', 'yourgit add', etc.
+"""
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from .repository import Repository
+from .index import Index
+from .objects import Blob, Tree, TreeEntry, Commit
+from .diff import compute_diff, compute_working_dir_diff
+from .utils import read_file, sha1_hash
+
+
+def cmd_init(args):
+    """Handle 'yourgit init' command."""
+    repo = Repository(args.path or ".")
+    repo.init()
+
+
+def cmd_add(args):
+    """Handle 'yourgit add' command.
+    
+    Stages files for the next commit:
+    1. Read the file
+    2. Create a blob object
+    3. Add to index
+    """
+    repo = Repository(".")
+    if not repo.is_repo:
+        print("fatal: not a YourGit repository")
+        return
+    
+    index = Index(str(repo.git_dir))
+    
+    for file_path in args.files:
+        # Handle directory or file
+        path = Path(file_path)
+        if path.is_dir():
+            # Add all files in directory
+            for f in path.rglob("*"):
+                if f.is_file():
+                    _add_file(repo, index, str(f))
+        elif path.is_file():
+            _add_file(repo, index, file_path)
+        else:
+            print(f"fatal: pathspec '{file_path}' did not match any files")
+    
+    print(f"Staged {len(args.files)} file(s)")
+
+
+def _add_file(repo: Repository, index: Index, file_path: str) -> None:
+    """Add a single file to the staging area."""
+    full_path = Path(repo.root) / file_path
+    if not full_path.exists():
+        print(f"fatal: pathspec '{file_path}' did not match any files")
+        return
+    
+    content = read_file(str(full_path))
+    blob = Blob(data=content)
+    sha = repo.store_object(blob)
+    
+    # Stage it
+    index.add(file_path, sha, len(content))
+
+
+def cmd_commit(args):
+    """Handle 'yourgit commit' command.
+    
+    Creates a commit object:
+    1. Read all staged files from index
+    2. Build a tree object from the index
+    3. Create commit object pointing to that tree
+    4. Update branch pointer
+    """
+    repo = Repository(".")
+    if not repo.is_repo:
+        print("fatal: not a YourGit repository")
+        return
+    
+    index = Index(str(repo.git_dir))
+    
+    if not index.get_entries():
+        print("nothing to commit")
+        return
+    
+    # Build tree from index entries
+    tree_entries = []
+    for entry in index.get_entries():
+        tree_entries.append(TreeEntry(
+            mode="100644",
+            name=entry.path,
+            sha=entry.sha
+        ))
+    
+    tree = Tree(entries=tree_entries)
+    tree_sha = repo.store_object(tree)
+    
+    # Create commit
+    parent = repo.get_head_sha()
+    commit = Commit(
+        tree_sha=tree_sha,
+        message=args.message or "Initial commit",
+        parent_sha=parent
+    )
+    
+    commit_sha = repo.store_object(commit)
+    
+    # Update branch pointer
+    branch = repo.get_current_branch()
+    if branch:
+        repo.update_ref(f"refs/heads/{branch}", commit_sha)
+    
+    print(f"[{branch} {commit_sha[:7]}] {args.message}")
+    print(f" {len(index.get_entries())} files changed")
+
+
+def cmd_log(args):
+    """Handle 'yourgit log' command.
+    
+    Walk through commit history starting from HEAD.
+    """
+    repo = Repository(".")
+    if not repo.is_repo:
+        print("fatal: not a YourGit repository")
+        return
+    
+    sha = repo.get_head_sha()
+    if not sha:
+        print("No commits yet")
+        return
+    
+    count = 0
+    max_count = args.count or 10
+    
+    while sha and count < max_count:
+        commit = repo.get_object(sha)
+        if not isinstance(commit, Commit):
+            break
+        
+        from .utils import format_time
+        print(f"commit {sha}")
+        print(f"Author: {commit.author}")
+        print(f"Date:   {format_time(commit.timestamp)}")
+        print()
+        print(f"    {commit.message}")
+        print()
+        
+        sha = commit.parent_sha
+        count += 1
+
+
+def cmd_status(args):
+    """Handle 'yourgit status' command.
+    
+    Shows:
+    - Changes staged for commit
+    - Changes not staged for commit
+    - Untracked files
+    """
+    repo = Repository(".")
+    if not repo.is_repo:
+        print("fatal: not a YourGit repository")
+        return
+    
+    branch = repo.get_current_branch()
+    print(f"On branch {branch or 'HEAD'}")
+    
+    index = Index(str(repo.git_dir))
+    
+    # Check for staged changes
+    staged = []
+    for entry in index.get_entries():
+        file_path = Path(repo.root) / entry.path
+        if file_path.exists():
+            current = read_file(str(file_path))
+            current_sha = sha1_hash(current)
+            if current_sha != entry.sha:
+                staged.append((entry.path, "modified"))
+            else:
+                staged.append((entry.path, "new file"))
+        else:
+            staged.append((entry.path, "deleted"))
+    
+    if staged:
+        print("\nChanges to be committed:")
+        for path, status in staged:
+            print(f"\t{status}:   {path}")
+    
+    # Check for unstaged changes
+    unstaged = []
+    for entry in index.get_entries():
+        file_path = Path(repo.root) / entry.path
+        if file_path.exists():
+            current = read_file(str(file_path))
+            current_sha = sha1_hash(current)
+            if current_sha != entry.sha:
+                unstaged.append(entry.path)
+    
+    if unstaged:
+        print("\nChanges not staged for commit:")
+        for path in unstaged:
+            print(f"\tmodified:   {path}")
+    
+    if not staged and not unstaged:
+        print("\nnothing to commit, working tree clean")
+
+
+def cmd_diff(args):
+    """Handle 'yourgit diff' command.
+    
+    Show differences between working directory and last commit.
+    """
+    repo = Repository(".")
+    if not repo.is_repo:
+        print("fatal: not a YourGit repository")
+        return
+    
+    index = Index(str(repo.git_dir))
+    
+    for entry in index.get_entries():
+        file_path = Path(repo.root) / entry.path
+        if not file_path.exists():
+            continue
+        
+        working_content = read_file(str(file_path))
+        
+        # Get the blob content from the stored object
+        try:
+            blob = repo.get_object(entry.sha)
+            staged_content = blob.data
+        except:
+            staged_content = b""
+        
+        diff = compute_working_dir_diff(staged_content, working_content, entry.path)
+        if diff and diff.has_changes():
+            print(diff)
+
+
+def cmd_checkout(args):
+    """Handle 'yourgit checkout' command.
+    
+    Switch to a different branch or commit.
+    Restores the working directory to that state.
+    """
+    repo = Repository(".")
+    if not repo.is_repo:
+        print("fatal: not a YourGit repository")
+        return
+    
+    target = args.target
+    
+    # Check if it's a branch
+    branches = repo.get_branches()
+    if target in branches:
+        # Update HEAD to point to this branch
+        repo.update_ref("HEAD", f"ref: refs/heads/{target}\n".encode().decode())
+        write_file(str(repo.git_dir / "HEAD"), f"ref: refs/heads/{target}\n".encode())
+        
+        # Get the commit and restore working directory
+        sha = repo.get_head_sha()
+        if sha:
+            _restore_working_dir(repo, sha)
+        print(f"Switched to branch '{target}'")
+    else:
+        # Try as a commit SHA
+        try:
+            commit = repo.get_object(target)
+            if isinstance(commit, Commit):
+                # Detached HEAD
+                write_file(str(repo.git_dir / "HEAD"), target.encode())
+                _restore_working_dir(repo, target)
+                print(f"HEAD is now at {target}")
+        except:
+            print(f"error: pathspec '{target}' did not match any branches")
+
+
+def _restore_working_dir(repo: Repository, commit_sha: str) -> None:
+    """Restore working directory to match a commit's tree."""
+    commit = repo.get_object(commit_sha)
+    if not isinstance(commit, Commit):
+        return
+    
+    tree = repo.get_object(commit.tree_sha)
+    if not isinstance(tree, Tree):
+        return
+    
+    for entry in tree.entries:
+        blob = repo.get_object(entry.sha)
+        if isinstance(blob, Blob):
+            file_path = Path(repo.root) / entry.name
+            os.makedirs(file_path.parent, exist_ok=True)
+            with open(str(file_path), 'wb') as f:
+                f.write(blob.data)
+
+
+def cmd_branch(args):
+    """Handle 'yourgit branch' command.
+    
+    Create, list, or delete branches.
+    """
+    repo = Repository(".")
+    if not repo.is_repo:
+        print("fatal: not a YourGit repository")
+        return
+    
+    if args.name:
+        # Create new branch
+        current_sha = repo.get_head_sha()
+        if not current_sha:
+            print("fatal: not a valid object name")
+            return
+        
+        repo.update_ref(f"refs/heads/{args.name}", current_sha)
+        print(f"Branch '{args.name}' created at {current_sha[:7]}")
+    
+    elif args.delete:
+        # Delete branch
+        branch_path = repo.heads_dir / args.delete
+        if branch_path.exists():
+            if args.delete == repo.get_current_branch():
+                print(f"error: cannot delete branch '{args.delete}' checked out at")
+                return
+            branch_path.unlink()
+            print(f"Deleted branch {args.delete}")
+        else:
+            print(f"error: branch '{args.delete}' not found")
+    
+    else:
+        # List branches
+        current = repo.get_current_branch()
+        branches = repo.get_branches()
+        
+        for branch in sorted(branches):
+            prefix = "* " if branch == current else "  "
+            print(f"{prefix}{branch}")
+
+
+def main():
+    """Main entry point for the YourGit CLI."""
+    parser = argparse.ArgumentParser(
+        prog="yourgit",
+        description="A simplified version control system"
+    )
+    
+    subparsers = parser.add_subparsers(dest="command", help="Command to run")
+    
+    # init
+    init_parser = subparsers.add_parser("init", help="Initialize a new repository")
+    init_parser.add_argument("path", nargs="?", default=".", help="Path to initialize")
+    
+    # add
+    add_parser = subparsers.add_parser("add", help="Add files to staging area")
+    add_parser.add_argument("files", nargs="+", help="Files to stage")
+    
+    # commit
+    commit_parser = subparsers.add_parser("commit", help="Record changes")
+    commit_parser.add_argument("-m", "--message", required=True, help="Commit message")
+    
+    # log
+    log_parser = subparsers.add_parser("log", help="Show commit history")
+    log_parser.add_argument("-n", "--count", type=int, default=10, help="Number of commits to show")
+    
+    # status
+    subparsers.add_parser("status", help="Show working tree status")
+    
+    # diff
+    subparsers.add_parser("diff", help="Show changes between commits and working tree")
+    
+    # checkout
+    checkout_parser = subparsers.add_parser("checkout", help="Switch branches or restore files")
+    checkout_parser.add_argument("target", help="Branch or commit to checkout")
+    
+    # branch
+    branch_parser = subparsers.add_parser("branch", help="List, create, or delete branches")
+    branch_parser.add_argument("name", nargs="?", help="Branch name to create")
+    branch_parser.add_argument("-d", "--delete", help="Delete a branch")
+    
+    args = parser.parse_args()
+    
+    if not args.command:
+        parser.print_help()
+        return
+    
+    commands = {
+        "init": cmd_init,
+        "add": cmd_add,
+        "commit": cmd_commit,
+        "log": cmd_log,
+        "status": cmd_status,
+        "diff": cmd_diff,
+        "checkout": cmd_checkout,
+        "branch": cmd_branch,
+    }
+    
+    commands[args.command](args)
+
+
+if __name__ == "__main__":
+    main()
