@@ -14,6 +14,7 @@ from .index import Index
 from .objects import Blob, Tree, TreeEntry, Commit
 from .diff import compute_diff, compute_working_dir_diff
 from .utils import read_file, sha1_hash
+from .colors import green, red, yellow, cyan, bold, dim
 
 
 def cmd_init(args):
@@ -48,9 +49,9 @@ def cmd_add(args):
         elif path.is_file():
             _add_file(repo, index, file_path)
         else:
-            print(f"fatal: pathspec '{file_path}' did not match any files")
+            print(f"{red('fatal:')} pathspec '{file_path}' did not match any files")
     
-    print(f"Staged {len(args.files)} file(s)")
+    print(f"{green('Staged')} {len(args.files)} file(s)")
 
 
 def _add_file(repo: Repository, index: Index, file_path: str) -> None:
@@ -85,7 +86,7 @@ def cmd_commit(args):
     index = Index(str(repo.git_dir))
     
     if not index.get_entries():
-        print("nothing to commit")
+        print(f"{yellow('nothing to commit')}")
         return
     
     # Build tree from index entries
@@ -115,7 +116,7 @@ def cmd_commit(args):
     if branch:
         repo.update_ref(f"refs/heads/{branch}", commit_sha)
     
-    print(f"[{branch} {commit_sha[:7]}] {args.message}")
+    print(f"[{cyan(branch)} {green(commit_sha[:7])}] {args.message}")
     print(f" {len(index.get_entries())} files changed")
 
 
@@ -131,7 +132,7 @@ def cmd_log(args):
     
     sha = repo.get_head_sha()
     if not sha:
-        print("No commits yet")
+        print(f"{yellow('No commits yet')}")
         return
     
     count = 0
@@ -143,9 +144,9 @@ def cmd_log(args):
             break
         
         from .utils import format_time
-        print(f"commit {sha}")
+        print(f"{bold('commit')} {cyan(sha)}")
         print(f"Author: {commit.author}")
-        print(f"Date:   {format_time(commit.timestamp)}")
+        print(f"Date:   {dim(format_time(commit.timestamp))}")
         print()
         print(f"    {commit.message}")
         print()
@@ -164,11 +165,11 @@ def cmd_status(args):
     """
     repo = Repository(".")
     if not repo.is_repo:
-        print("fatal: not a YourGit repository")
+        print(f"{red('fatal:')} not a YourGit repository")
         return
     
     branch = repo.get_current_branch()
-    print(f"On branch {branch or 'HEAD'}")
+    print(f"On branch {cyan(branch or 'HEAD')}")
     
     index = Index(str(repo.git_dir))
     
@@ -187,9 +188,9 @@ def cmd_status(args):
             staged.append((entry.path, "deleted"))
     
     if staged:
-        print("\nChanges to be committed:")
+        print(f"\n{bold('Changes to be committed:')}")
         for path, status in staged:
-            print(f"\t{status}:   {path}")
+            print(f"\t{green('new file:   ' if status == 'new file' else f'{status}:   ')}{path}")
     
     # Check for unstaged changes
     unstaged = []
@@ -202,12 +203,12 @@ def cmd_status(args):
                 unstaged.append(entry.path)
     
     if unstaged:
-        print("\nChanges not staged for commit:")
+        print(f"\n{bold('Changes not staged for commit:')}")
         for path in unstaged:
-            print(f"\tmodified:   {path}")
+            print(f"\t{red('modified:   ')}{path}")
     
     if not staged and not unstaged:
-        print("\nnothing to commit, working tree clean")
+        print(f"\n{dim('nothing to commit, working tree clean')}")
 
 
 def cmd_diff(args):
@@ -265,7 +266,7 @@ def cmd_checkout(args):
         sha = repo.get_head_sha()
         if sha:
             _restore_working_dir(repo, sha)
-        print(f"Switched to branch '{target}'")
+        print(f"{green('Switched to branch')} '{target}'")
     else:
         # Try as a commit SHA
         try:
@@ -316,19 +317,19 @@ def cmd_branch(args):
             return
         
         repo.update_ref(f"refs/heads/{args.name}", current_sha)
-        print(f"Branch '{args.name}' created at {current_sha[:7]}")
+        print(f"{green('Branch')} '{args.name}' {green('created at')} {cyan(current_sha[:7])}")
     
     elif args.delete:
         # Delete branch
         branch_path = repo.heads_dir / args.delete
         if branch_path.exists():
             if args.delete == repo.get_current_branch():
-                print(f"error: cannot delete branch '{args.delete}' checked out at")
+                print(f"{red('error:')} cannot delete branch '{args.delete}' checked out at")
                 return
             branch_path.unlink()
-            print(f"Deleted branch {args.delete}")
+            print(f"{red('Deleted branch')} {args.delete}")
         else:
-            print(f"error: branch '{args.delete}' not found")
+            print(f"{red('error:')} branch '{args.delete}' not found")
     
     else:
         # List branches
@@ -336,8 +337,10 @@ def cmd_branch(args):
         branches = repo.get_branches()
         
         for branch in sorted(branches):
-            prefix = "* " if branch == current else "  "
-            print(f"{prefix}{branch}")
+            if branch == current:
+                print(f"{green('* ')}{green(branch)}")
+            else:
+                print(f"  {branch}")
 
 
 def main():
