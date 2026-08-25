@@ -8,6 +8,7 @@ import argparse
 import os
 import sys
 from pathlib import Path
+from typing import Optional
 
 from .repository import Repository
 from .index import Index
@@ -458,7 +459,8 @@ def cmd_stash(args):
         index = args.stash_index or 0
         entry = stash.drop(index)
         if entry:
-            print(f"{green('Dropped refs/stash@{'{' + str(index) + '}'}')}")
+            msg = f"Dropped refs/stash@{{{index}}}"
+            print(f"{green(msg)}")
         else:
             print(f"{red('error:')} stash entry not found")
 
@@ -649,6 +651,7 @@ def _three_way_merge(repo: Repository, current_branch: str, current_sha: str,
                 conflicts.append(entry.name)
         elif entry.name in current_tree.entries and entry.name not in target_tree.entries:
             # Modified in current, deleted in target - keep current
+            pass
     
     if conflicts:
         print(f"{red('CONFLICT (content):')} Merge conflict in {', '.join(conflicts)}")
