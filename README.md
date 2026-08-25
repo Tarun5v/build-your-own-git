@@ -7,12 +7,6 @@
 
 A simplified version control system built from scratch in Python. No external libraries — just Python's standard library. Implements the core Git object model (blobs, trees, commits) with SHA-1 hashing, compression, staging area, branching, merging, stashing, and more.
 
-## Demo
-
-![Demo](demo.gif)
-
-Initialize a repository, stage files, commit changes, create branches, merge, tag, and stash — all from the command line with colorized output.
-
 ## What I Learned
 
 After building this, here are the key insights that surprised me:
