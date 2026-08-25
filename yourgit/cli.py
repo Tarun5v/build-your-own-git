@@ -463,6 +463,225 @@ def cmd_stash(args):
             print(f"{red('error:')} stash entry not found")
 
 
+def cmd_merge(args):
+    """Handle 'yourgit merge' command.
+    
+    Merge a branch into the current branch.
+    Supports fast-forward and three-way merge.
+    """
+    repo = Repository(".")
+    if not repo.is_repo:
+        print(f"{red('fatal:')} not a YourGit repository")
+        return
+    
+    current_branch = repo.get_current_branch()
+    if not current_branch:
+        print(f"{red('fatal:')} HEAD is detached")
+        return
+    
+    target_branch = args.branch
+    if target_branch == current_branch:
+        print(f"{yellow('Already on branch')} '{target_branch}'")
+        return
+    
+    # Check if target branch exists
+    target_sha = repo.get_ref_sha(f"refs/heads/{target_branch}")
+    if not target_sha:
+        print(f"{red('fatal:')} '{target_branch}' is not a branch")
+        return
+    
+    current_sha = repo.get_head_sha()
+    if not current_sha:
+        print(f"{red('fatal:')} current branch has no commits")
+        return
+    
+    # Check if fast-forward is possible
+    # Fast-forward: current is ancestor of target
+    if _is_ancestor(repo, current_sha, target_sha):
+        # Fast-forward merge
+        _fast_forward_merge(repo, current_branch, current_sha, target_sha)
+    else:
+        # Three-way merge
+        _three_way_merge(repo, current_branch, current_sha, target_branch, target_sha)
+
+
+def _is_ancestor(repo: Repository, ancestor_sha: str, descendant_sha: str) -> bool:
+    """Check if ancestor_sha is an ancestor of descendant_sha."""
+    if ancestor_sha == descendant_sha:
+        return False
+    
+    visited = set()
+    stack = [descendant_sha]
+    
+    while stack:
+        sha = stack.pop()
+        if sha == ancestor_sha:
+            return True
+        if sha in visited:
+            continue
+        visited.add(sha)
+        
+        try:
+            commit = repo.get_object(sha)
+            if isinstance(commit, Commit) and commit.parent_sha:
+                stack.append(commit.parent_sha)
+        except:
+            continue
+    
+    return False
+
+
+def _get_merge_base(repo: Repository, sha1: str, sha2: str) -> Optional[str]:
+    """Find the common ancestor of two commits."""
+    ancestors1 = set()
+    stack = [sha1]
+    
+    while stack:
+        sha = stack.pop()
+        if sha in ancestors1:
+            continue
+        ancestors1.add(sha)
+        
+        try:
+            commit = repo.get_object(sha)
+            if isinstance(commit, Commit) and commit.parent_sha:
+                stack.append(commit.parent_sha)
+        except:
+            continue
+    
+    stack = [sha2]
+    visited = set()
+    
+    while stack:
+        sha = stack.pop()
+        if sha in ancestors1:
+            return sha
+        if sha in visited:
+            continue
+        visited.add(sha)
+        
+        try:
+            commit = repo.get_object(sha)
+            if isinstance(commit, Commit) and commit.parent_sha:
+                stack.append(commit.parent_sha)
+        except:
+            continue
+    
+    return None
+
+
+def _fast_forward_merge(repo: Repository, current_branch: str, 
+                        current_sha: str, target_sha: str) -> None:
+    """Perform a fast-forward merge."""
+    # Update branch pointer
+    repo.update_ref(f"refs/heads/{current_branch}", target_sha)
+    
+    # Restore working directory
+    _restore_working_dir(repo, target_sha)
+    
+    print(f"{green('Fast-forward merge')}")
+    print(f"{dim('HEAD ->')} {cyan(current_branch)} {dim(',')} {cyan(target_sha[:7])}")
+
+
+def _three_way_merge(repo: Repository, current_branch: str, current_sha: str,
+                     target_branch: str, target_sha: str) -> None:
+    """Perform a three-way merge."""
+    # Find merge base
+    base_sha = _get_merge_base(repo, current_sha, target_sha)
+    if not base_sha:
+        print(f"{red('fatal:')} merge base not found")
+        return
+    
+    # Get the three trees
+    base_commit = repo.get_object(base_sha)
+    current_commit = repo.get_object(current_sha)
+    target_commit = repo.get_object(target_sha)
+    
+    if not all(isinstance(c, Commit) for c in [base_commit, current_commit, target_commit]):
+        print(f"{red('fatal:')} invalid commit objects")
+        return
+    
+    base_tree = repo.get_object(base_commit.tree_sha)
+    current_tree = repo.get_object(current_commit.tree_sha)
+    target_tree = repo.get_object(target_commit.tree_sha)
+    
+    if not all(isinstance(t, Tree) for t in [base_tree, current_tree, target_tree]):
+        print(f"{red('fatal:')} invalid tree objects")
+        return
+    
+    # Simple merge: take all files from both branches
+    # If both modified the same file, we have a conflict
+    merged_entries = {}
+    conflicts = []
+    
+    # Start with base tree
+    for entry in base_tree.entries:
+        merged_entries[entry.name] = entry
+    
+    # Apply current branch changes
+    for entry in current_tree.entries:
+        base_entry = base_tree.get_entry(entry.name)
+        if base_entry is None or base_entry.sha != entry.sha:
+            # New or modified file
+            merged_entries[entry.name] = entry
+    
+    # Apply target branch changes
+    for entry in target_tree.entries:
+        base_entry = base_tree.get_entry(entry.name)
+        current_entry = current_tree.get_entry(entry.name)
+        
+        if base_entry is None or base_entry.sha != entry.sha:
+            # Modified in target
+            if current_entry and current_entry.sha != entry.sha:
+                # Also modified in current - CONFLICT!
+                conflicts.append(entry.name)
+            else:
+                merged_entries[entry.name] = entry
+    
+    # Check for deleted files
+    for entry in base_tree.entries:
+        if entry.name not in current_tree.entries and entry.name not in target_tree.entries:
+            # Deleted in both
+            merged_entries.pop(entry.name, None)
+        elif entry.name not in current_tree.entries and entry.name in target_tree.entries:
+            # Deleted in current, modified in target - conflict
+            if target_tree.get_entry(entry.name).sha != entry.sha:
+                conflicts.append(entry.name)
+        elif entry.name in current_tree.entries and entry.name not in target_tree.entries:
+            # Modified in current, deleted in target - keep current
+    
+    if conflicts:
+        print(f"{red('CONFLICT (content):')} Merge conflict in {', '.join(conflicts)}")
+        print(f"{yellow('Automatic merge failed; fix conflicts and then commit the result.')}")
+        return
+    
+    # Create merged tree
+    merged_tree = Tree(entries=list(merged_entries.values()))
+    merged_tree_sha = repo.store_object(merged_tree)
+    
+    # Create merge commit
+    merge_commit = Commit(
+        tree_sha=merged_tree_sha,
+        message=f"Merge branch '{target_branch}' into {current_branch}",
+        author=f"Developer <dev@example.com>",
+        parent_sha=current_sha
+    )
+    
+    # Store with second parent (target)
+    # Note: Our simple implementation only stores one parent
+    # A real Git would store both parents
+    merge_sha = repo.store_object(merge_commit)
+    
+    # Update branch pointer
+    repo.update_ref(f"refs/heads/{current_branch}", merge_sha)
+    
+    # Restore working directory
+    _restore_working_dir(repo, merge_sha)
+    
+    print(f"{green('Merge made by the ort strategy.')}")
+    print(f" {len(merged_entries)} files changed")
+
+
 def _restore_working_dir_stash(repo: Repository, commit_sha: str) -> None:
     """Restore working directory from a stash commit."""
     commit = repo.get_object(commit_sha)
@@ -533,6 +752,10 @@ def main():
                               help="Stash action")
     stash_parser.add_argument("stash_index", nargs="?", type=int, help="Stash index for drop")
     
+    # merge
+    merge_parser = subparsers.add_parser("merge", help="Merge a branch into current branch")
+    merge_parser.add_argument("branch", help="Branch to merge")
+    
     args = parser.parse_args()
     
     if not args.command:
@@ -550,6 +773,7 @@ def main():
         "branch": cmd_branch,
         "tag": cmd_tag,
         "stash": cmd_stash,
+        "merge": cmd_merge,
     }
     
     commands[args.command](args)
