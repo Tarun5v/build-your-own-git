@@ -15,6 +15,7 @@ from .objects import Blob, Tree, TreeEntry, Commit
 from .diff import compute_diff, compute_working_dir_diff
 from .utils import read_file, sha1_hash
 from .colors import green, red, yellow, cyan, bold, dim
+from .stash import StashManager
 
 
 def cmd_init(args):
@@ -386,6 +387,101 @@ def cmd_tag(args):
                 print(f"{cyan(tag)} -> {dim(sha[:7] if sha else '???')}")
 
 
+def cmd_stash(args):
+    """Handle 'yourgit stash' command.
+    
+    Save, list, or restore uncommitted changes.
+    Stashes are stored as commit objects in .yourgit/stash.
+    """
+    repo = Repository(".")
+    if not repo.is_repo:
+        print(f"{red('fatal:')} not a YourGit repository")
+        return
+    
+    stash = StashManager(str(repo.git_dir))
+    
+    if args.stash_action == "save" or args.stash_action is None:
+        # Save current changes
+        index = Index(str(repo.git_dir))
+        
+        if not index.get_entries():
+            print(f"{yellow('No changes to save')}")
+            return
+        
+        # Build tree from index
+        tree_entries = []
+        for entry in index.get_entries():
+            tree_entries.append(TreeEntry(
+                mode="100644",
+                name=entry.path,
+                sha=entry.sha
+            ))
+        
+        tree = Tree(entries=tree_entries)
+        tree_sha = repo.store_object(tree)
+        
+        # Create stash commit
+        branch = repo.get_current_branch() or "HEAD"
+        commit = Commit(
+            tree_sha=tree_sha,
+            message=f"WIP on {branch}",
+            author="Stash <stash@yourgit>"
+        )
+        
+        commit_sha = repo.store_object(commit)
+        stash.push(commit_sha, branch, f"WIP on {branch}")
+        
+        print(f"{green('Saved working directory and index state')}")
+        print(f"{dim('HEAD is now at')} {cyan(repo.get_head_sha()[:7] if repo.get_head_sha() else '???')}")
+    
+    elif args.stash_action == "pop":
+        # Apply and remove most recent stash
+        entry = stash.pop()
+        if not entry:
+            print(f"{yellow('No stash entries found')}")
+            return
+        
+        _restore_working_dir(repo, entry.commit_sha)
+        print(f"{green('Dropped refs/stash@{0}')}")
+    
+    elif args.stash_action == "list":
+        # List all stashes
+        entries = stash.list()
+        if not entries:
+            print(f"{dim('No stash entries found')}")
+        else:
+            for i, entry in enumerate(entries):
+                print(f"{cyan(f'stash@{{{i}:')} {entry.message}")
+    
+    elif args.stash_action == "drop":
+        # Drop a stash by index
+        index = args.stash_index or 0
+        entry = stash.drop(index)
+        if entry:
+            print(f"{green('Dropped refs/stash@{'{' + str(index) + '}'}')}")
+        else:
+            print(f"{red('error:')} stash entry not found")
+
+
+def _restore_working_dir_stash(repo: Repository, commit_sha: str) -> None:
+    """Restore working directory from a stash commit."""
+    commit = repo.get_object(commit_sha)
+    if not isinstance(commit, Commit):
+        return
+    
+    tree = repo.get_object(commit.tree_sha)
+    if not isinstance(tree, Tree):
+        return
+    
+    for entry in tree.entries:
+        blob = repo.get_object(entry.sha)
+        if isinstance(blob, Blob):
+            file_path = Path(repo.root) / entry.name
+            os.makedirs(file_path.parent, exist_ok=True)
+            with open(str(file_path), 'wb') as f:
+                f.write(blob.data)
+
+
 def main():
     """Main entry point for the YourGit CLI."""
     parser = argparse.ArgumentParser(
@@ -431,6 +527,12 @@ def main():
     tag_parser.add_argument("name", nargs="?", help="Tag name to create")
     tag_parser.add_argument("-d", "--delete", help="Delete a tag")
     
+    # stash
+    stash_parser = subparsers.add_parser("stash", help="Stash working changes")
+    stash_parser.add_argument("stash_action", nargs="?", choices=["save", "pop", "list", "drop"], 
+                              help="Stash action")
+    stash_parser.add_argument("stash_index", nargs="?", type=int, help="Stash index for drop")
+    
     args = parser.parse_args()
     
     if not args.command:
@@ -447,6 +549,7 @@ def main():
         "checkout": cmd_checkout,
         "branch": cmd_branch,
         "tag": cmd_tag,
+        "stash": cmd_stash,
     }
     
     commands[args.command](args)
